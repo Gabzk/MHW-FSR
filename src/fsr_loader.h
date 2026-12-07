@@ -27,8 +27,14 @@ std::vector<FsrVersionInfo> QueryVersions(ID3D12Device* device);
 // Checks if FSR 4 (DirectML/ML-based) is supported by the hardware and driver.
 bool HasFsr4Support(ID3D12Device* device);
 
-// Checks if the AMD driver's FSR 4.1.2+ provider (amdxcffx64.dll) is available.
-bool HasFsr412DriverSupport(ID3D12Device* device);
+// Checks if a provider entry comes from the AMD GPU driver (e.g. amdxcffx64.dll) rather than bundled SDK DLLs.
+bool IsDriverProvider(const FsrVersionInfo& v);
+
+// Checks if the AMD driver's FSR 4.x provider (amdxcffx64.dll) is available.
+bool HasFsr4DriverSupport(ID3D12Device* device);
+
+// Returns the formatted name of the highest FSR 4.x driver provider (e.g. "FSR 4.1.2"), or empty if unavailable.
+std::string GetFsr4DriverVersionName(ID3D12Device* device);
 
 // Applies the selected internal neural model variant for FSR 4.1.2 (Auto, Standard, RDNA2, Lite).
 void ApplyFsr4ModelOverride(Fsr4Model model);

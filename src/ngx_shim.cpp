@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "antilag.h"
@@ -644,6 +645,28 @@ void HookNgxLookups(HMODULE exe) {
     LOGD("Hooked GetProcAddress import for early NGX init");
 }
 
+void WarnIfDx11() {
+    auto dx12 = game::IsDx12();
+    if (!dx12 || *dx12) return;
+    static std::atomic<bool> s_dx11Warned{false};
+    if (s_dx11Warned.exchange(true)) return;
+    LOGW("Renderer is running in DirectX 11 mode; showing DX12 requirement notice");
+    std::thread([]() {
+        MessageBoxW(
+            nullptr,
+            L"MHW-FSR requires DirectX 12 API to run.\n\n"
+            L"Monster Hunter: World is currently running in DirectX 11 mode, so AMD FidelityFX FSR, "
+            L"Anti-Lag 2, and the in-game overlay [F10] are inactive.\n\n"
+            L"How to enable:\n"
+            L"1. Open Display Settings on the Title Screen.\n"
+            L"2. Set \"DirectX 12 API\" to ON and restart the game.\n"
+            L"3. Set \"NVIDIA DLSS\" to ON (MHW-FSR intercepts it and runs AMD FSR).\n\n"
+            L"(To disable this notice in DX11, set Enabled=0 in nativePC\\plugins\\MHW-FSR.ini)",
+            L"MHW-FSR: DirectX 12 Required",
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+    }).detach();
+}
+
 void AdoptContext(bool /*mayUseDxgi*/) {
     game::DlssContext* ctx = game::Context();
     if (ctx) {
@@ -672,6 +695,7 @@ void AdoptContext(bool /*mayUseDxgi*/) {
     auto dx12 = game::IsDx12();
     if (!dx12 || !*dx12) {
         LOGW("Renderer is not running in DirectX 12 mode; FSR unavailable");
+        WarnIfDx11();
         return;
     }
 
@@ -710,6 +734,7 @@ void OnFrameStart() {
     // internal 60 FPS frame limiter and BEFORE waking the render thread for Frame N-1.
     antilag::Update(g_config.antiLag2, static_cast<uint32_t>(g_config.antiLagMaxFps));
 
+    WarnIfDx11();
     game::ForceEnableDlssSupport();
     if (NeedsPatch(g_api[0]) || NeedsPatch(g_api[1]) || NeedsAdopt()) {
         std::lock_guard lock(g_mutex);

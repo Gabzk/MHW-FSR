@@ -76,6 +76,7 @@ UINT g_bufferCount = 0;
 UINT g_swapChainWidth = 0;
 UINT g_swapChainHeight = 0;
 DXGI_FORMAT g_swapChainFormat = DXGI_FORMAT_UNKNOWN;
+float g_fontSize = 17.5f;
 HWND g_hwnd = nullptr;
 WndProcChain g_wndProcChain;
 
@@ -354,6 +355,28 @@ bool InitD3D12(IDXGISwapChain3* swapChain) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // Avoid cluttering game folder with imgui.ini
 
+    g_fontSize = g_swapChainHeight >= 2000 ? 20.0f : (g_swapChainHeight >= 1350 ? 17.5f : 16.0f);
+    ImFontConfig fontCfg;
+    fontCfg.OversampleH = 2;
+    fontCfg.OversampleV = 2;
+    fontCfg.PixelSnapH = true;
+
+    const char* loadedFont = nullptr;
+    for (const char* candidate : { "C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeui.ttf" }) {
+        if (GetFileAttributesA(candidate) != INVALID_FILE_ATTRIBUTES) {
+            if (io.Fonts->AddFontFromFileTTF(candidate, g_fontSize, &fontCfg) != nullptr) {
+                loadedFont = candidate;
+                break;
+            }
+        }
+    }
+    if (!loadedFont) {
+        io.Fonts->AddFontDefault();
+        LOGW("overlay: Segoe UI fonts unavailable, using default bitmap font");
+    } else {
+        LOGI("overlay: loaded UI font {} ({:.1f}px)", loadedFont, g_fontSize);
+    }
+
     ApplyTheme();
 
     if (!ImGui_ImplWin32_Init(g_hwnd)) {
@@ -428,13 +451,17 @@ void RenderOsdBadge() {
         if (dlssOn) {
             std::string ver = ActiveFsrVersion();
             ImGui::TextColored(ImVec4(0.25f, 0.90f, 0.45f, 1.0f), "%s", ver.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("|");
+            ImGui::SameLine();
+            ImGui::Text("%s (%.0f%%)", modeName, scale * 100.0f);
         } else {
-            ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.20f, 1.0f), "DLSS OFF");
+            ImGui::TextColored(ImVec4(0.98f, 0.65f, 0.18f, 1.0f), "FSR INACTIVE");
+            ImGui::SameLine();
+            ImGui::TextDisabled("|");
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.65f, 1.0f), "Enable \"NVIDIA DLSS\" in Display Settings");
         }
-        ImGui::SameLine();
-        ImGui::TextDisabled("|");
-        ImGui::SameLine();
-        ImGui::Text("%s (%.0f%%)", modeName, scale * 100.0f);
 
         if (g_config.showFps) {
             ImGui::SameLine();
@@ -513,7 +540,8 @@ bool SegmentedButton(const char* label, bool active, float width = 0.0f) {
 void RenderMainWindow() {
     if (!g_showMenu) return;
 
-    ImGui::SetNextWindowSize(ImVec2(620.0f, 0.0f), ImGuiCond_Always);
+    float uiScale = g_fontSize / 15.0f;
+    ImGui::SetNextWindowSize(ImVec2(std::round(640.0f * uiScale), 0.0f), ImGuiCond_Always);
     ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoNavFocus;
 
     if (ImGui::Begin("MHW-FSR :: AMD FidelityFX Control Center", &g_showMenu, flags)) {
@@ -528,7 +556,7 @@ void RenderMainWindow() {
         // 1. Top Status Bar (4-Column Live Telemetry Strip)
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.11f, 0.14f, 1.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
-        ImGui::BeginChild("StatusStrip", ImVec2(0, 56), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::BeginChild("StatusStrip", ImVec2(0, std::round(60.0f * uiScale)), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(10.0f, 2.0f));
         if (ImGui::BeginTable("StatusGrid", 4, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Engine", ImGuiTableColumnFlags_WidthStretch, 1.15f);
@@ -544,18 +572,27 @@ void RenderMainWindow() {
             if (dlssOn) {
                 ImGui::TextColored(ImVec4(0.25f, 0.92f, 0.48f, 1.0f), "%s", ActiveFsrVersion().c_str());
             } else {
-                ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.20f, 1.0f), "DLSS OFF in Game");
+                ImGui::TextColored(ImVec4(0.98f, 0.65f, 0.18f, 1.0f), "INACTIVE");
             }
 
             // Col 1: Active Resolution
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextDisabled("RESOLUTION (%s)", QualityModeName(g_config.mode));
-            if (g_swapChainWidth > 0 && g_swapChainHeight > 0) {
-                unsigned renW = std::max(1u, static_cast<unsigned>(std::lround(g_swapChainWidth * currentScale)));
-                unsigned renH = std::max(1u, static_cast<unsigned>(std::lround(g_swapChainHeight * currentScale)));
-                ImGui::Text("%ux%u -> %ux%u", renW, renH, g_swapChainWidth, g_swapChainHeight);
+            if (dlssOn) {
+                ImGui::TextDisabled("RESOLUTION (%s)", QualityModeName(g_config.mode));
+                if (g_swapChainWidth > 0 && g_swapChainHeight > 0) {
+                    unsigned renW = std::max(1u, static_cast<unsigned>(std::lround(g_swapChainWidth * currentScale)));
+                    unsigned renH = std::max(1u, static_cast<unsigned>(std::lround(g_swapChainHeight * currentScale)));
+                    ImGui::Text("%ux%u -> %ux%u", renW, renH, g_swapChainWidth, g_swapChainHeight);
+                } else {
+                    ImGui::Text("%.0f%% Scale", currentScale * 100.0f);
+                }
             } else {
-                ImGui::Text("%.0f%% Scale", currentScale * 100.0f);
+                ImGui::TextDisabled("RESOLUTION (Native)");
+                if (g_swapChainWidth > 0 && g_swapChainHeight > 0) {
+                    ImGui::Text("%ux%u (FSR Off)", g_swapChainWidth, g_swapChainHeight);
+                } else {
+                    ImGui::TextUnformatted("Native (FSR Off)");
+                }
             }
 
             // Col 2: Framerate
@@ -575,19 +612,41 @@ void RenderMainWindow() {
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
 
+        if (!dlssOn) {
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.24f, 0.14f, 0.04f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.96f, 0.62f, 0.16f, 0.90f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
+            ImGui::BeginChild("DlssOffWarning", ImVec2(0, std::round(62.0f * uiScale)), true,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            ImGui::TextColored(ImVec4(0.98f, 0.65f, 0.18f, 1.0f), "[!] AMD FSR Upscaling is INACTIVE");
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(ImVec4(0.95f, 0.88f, 0.72f, 1.0f),
+                               "Enable \"NVIDIA DLSS\" in the game's Display Settings to activate FSR (MHW-FSR intercepts it automatically).");
+            ImGui::PopTextWrapPos();
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(2);
+        }
+
         ImGui::Spacing();
 
         // 2. Section: Super Resolution & Upscaler
         auto availableVersions = loader::QueryVersions(g_device.Get());
         bool hasFsr4 = loader::HasFsr4Support(g_device.Get());
-        bool hasDriver412 = loader::HasFsr412DriverSupport(g_device.Get());
+        std::string driverFsr4Name = loader::GetFsr4DriverVersionName(g_device.Get());
+        bool hasDriverFsr4 = !driverFsr4Name.empty();
+        float labelColW = std::round(132.0f * uiScale);
 
-        DrawSectionHeader("FIDELITYFX SUPER RESOLUTION",
-                          hasFsr4 ? "RDNA ML Active" : "Temporal Upscaler",
-                          hasFsr4 ? ImVec4(0.25f, 0.90f, 0.45f, 1.0f) : ImVec4(0.60f, 0.62f, 0.68f, 1.0f));
+        const char* fsrRightText = !dlssOn ? "Inactive (Enable DLSS in Game)"
+                                           : (hasFsr4 ? "RDNA ML Active" : "Temporal Upscaler");
+        ImVec4 fsrRightColor = !dlssOn ? ImVec4(0.98f, 0.65f, 0.18f, 1.0f)
+                                       : (hasFsr4 ? ImVec4(0.25f, 0.90f, 0.45f, 1.0f) : ImVec4(0.60f, 0.62f, 0.68f, 1.0f));
+
+        DrawSectionHeader("FIDELITYFX SUPER RESOLUTION", fsrRightText, fsrRightColor);
 
         if (ImGui::BeginTable("FsrControlsTable", 2, ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 118.0f);
+            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, labelColW);
             ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
 
             // Row 1: Engine Version
@@ -604,11 +663,11 @@ void RenderMainWindow() {
                 if (formatted.find("FSR 2") != std::string::npos || v.name.rfind("2.", 0) == 0) {
                     continue;
                 }
-                if (hasDriver412 && formatted.find("4.1.1") != std::string::npos) {
+                if (hasDriverFsr4 && !loader::IsDriverProvider(v) && formatted.find("FSR 4") != std::string::npos) {
                     continue;
                 }
                 std::string suffix;
-                if (v.name.find('*') != std::string::npos || formatted.find("4.1.2") != std::string::npos) {
+                if (loader::IsDriverProvider(v)) {
                     suffix = " (Driver ML - RDNA 2/3/4)";
                 } else if (formatted.find("FSR 4") != std::string::npos) {
                     suffix = " (SDK DirectML - RDNA 3/4)";
@@ -653,16 +712,17 @@ void RenderMainWindow() {
                 ngx::ResetAllFeatures();
             }
 
-            // Row 2: FSR 4.1.2 Model (when applicable)
-            bool fsr412Selected = hasDriver412 && currentVerIdx >= 0 &&
-                                  currentVerIdx < static_cast<int>(options.size()) &&
-                                  (currentVerIdx == 0 ||
-                                   options[currentVerIdx].configVal.find("4.1.2") != std::string::npos);
-            if (fsr412Selected) {
+            // Row 2: Driver FSR 4 Model (when applicable)
+            bool fsr4DriverSelected = hasDriverFsr4 && currentVerIdx >= 0 &&
+                                      currentVerIdx < static_cast<int>(options.size()) &&
+                                      (currentVerIdx == 0 ||
+                                       options[currentVerIdx].configVal == driverFsr4Name);
+            if (fsr4DriverSelected) {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
                 ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted("FSR 4.1.2 Model");
+                std::string modelLabel = driverFsr4Name + " Model";
+                ImGui::TextUnformatted(modelLabel.c_str());
                 ImGui::TableSetColumnIndex(1);
 
                 static const char* kModelPills[] = {"Auto", "Standard", "RDNA2 INT8", "Lite (Fast)"};
@@ -724,19 +784,19 @@ void RenderMainWindow() {
             {
                 float sharpVal = g_config.Sharpness();
                 float availW = ImGui::GetContentRegionAvail().x;
-                float quickGroupW = 192.0f;
+                float quickGroupW = std::round(192.0f * uiScale);
                 ImGui::SetNextItemWidth(std::max(100.0f, availW - quickGroupW - ImGui::GetStyle().ItemSpacing.x));
                 if (ImGui::SliderFloat("##Sharpness", &sharpVal, 0.0f, 1.0f, "%.2f")) {
                     g_config.sharpness = sharpVal;
                 }
                 ImGui::SameLine();
-                if (SegmentedButton("Off", std::abs(sharpVal - 0.0f) < 0.02f, 42.0f)) g_config.sharpness = 0.0f;
+                if (SegmentedButton("Off", std::abs(sharpVal - 0.0f) < 0.02f, std::round(42.0f * uiScale))) g_config.sharpness = 0.0f;
                 ImGui::SameLine();
-                if (SegmentedButton("0.33", std::abs(sharpVal - 0.33f) < 0.02f, 44.0f)) g_config.sharpness = 0.33f;
+                if (SegmentedButton("0.33", std::abs(sharpVal - 0.33f) < 0.02f, std::round(44.0f * uiScale))) g_config.sharpness = 0.33f;
                 ImGui::SameLine();
-                if (SegmentedButton("0.66", std::abs(sharpVal - 0.66f) < 0.02f, 44.0f)) g_config.sharpness = 0.66f;
+                if (SegmentedButton("0.66", std::abs(sharpVal - 0.66f) < 0.02f, std::round(44.0f * uiScale))) g_config.sharpness = 0.66f;
                 ImGui::SameLine();
-                if (SegmentedButton("1.0", std::abs(sharpVal - 1.0f) < 0.02f, 40.0f)) g_config.sharpness = 1.0f;
+                if (SegmentedButton("1.0", std::abs(sharpVal - 1.0f) < 0.02f, std::round(40.0f * uiScale))) g_config.sharpness = 1.0f;
             }
 
             ImGui::EndTable();
@@ -755,7 +815,7 @@ void RenderMainWindow() {
         DrawSectionHeader("RADEON ANTI-LAG 2 & FRAME PACING", al2Badge, al2Color);
 
         if (ImGui::BeginTable("Al2ControlsTable", 2, ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 118.0f);
+            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, labelColW);
             ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
 
             // Row 1: Anti-Lag 2 Toggle
@@ -777,22 +837,22 @@ void RenderMainWindow() {
             ImGui::TextUnformatted("Max FPS Limit");
             ImGui::TableSetColumnIndex(1);
             {
-                int maxSliderFps = std::max(360, g_config.antiLagMaxFps);
+                int maxSliderFps = std::max(300, g_config.antiLagMaxFps);
                 float availW = ImGui::GetContentRegionAvail().x;
-                float quickGroupW = 216.0f;
+                float quickGroupW = std::round(216.0f * uiScale);
                 ImGui::SetNextItemWidth(std::max(100.0f, availW - quickGroupW - ImGui::GetStyle().ItemSpacing.x));
                 ImGui::SliderInt("##DriverMaxFps", &g_config.antiLagMaxFps, 0, maxSliderFps,
                                  g_config.antiLagMaxFps == 0 ? "Unlimited" : "%d FPS");
                 ImGui::SameLine();
-                if (SegmentedButton("Off", g_config.antiLagMaxFps == 0, 38.0f)) g_config.antiLagMaxFps = 0;
+                if (SegmentedButton("Off", g_config.antiLagMaxFps == 0, std::round(38.0f * uiScale))) g_config.antiLagMaxFps = 0;
                 ImGui::SameLine();
-                if (SegmentedButton("60", g_config.antiLagMaxFps == 60, 34.0f)) g_config.antiLagMaxFps = 60;
+                if (SegmentedButton("60", g_config.antiLagMaxFps == 60, std::round(34.0f * uiScale))) g_config.antiLagMaxFps = 60;
                 ImGui::SameLine();
-                if (SegmentedButton("120", g_config.antiLagMaxFps == 120, 38.0f)) g_config.antiLagMaxFps = 120;
+                if (SegmentedButton("120", g_config.antiLagMaxFps == 120, std::round(38.0f * uiScale))) g_config.antiLagMaxFps = 120;
                 ImGui::SameLine();
-                if (SegmentedButton("144", g_config.antiLagMaxFps == 144, 38.0f)) g_config.antiLagMaxFps = 144;
+                if (SegmentedButton("144", g_config.antiLagMaxFps == 144, std::round(38.0f * uiScale))) g_config.antiLagMaxFps = 144;
                 ImGui::SameLine();
-                if (SegmentedButton("240", g_config.antiLagMaxFps == 240, 38.0f)) g_config.antiLagMaxFps = 240;
+                if (SegmentedButton("240", g_config.antiLagMaxFps == 240, std::round(38.0f * uiScale))) g_config.antiLagMaxFps = 240;
             }
 
             ImGui::EndTable();
@@ -804,7 +864,7 @@ void RenderMainWindow() {
         DrawSectionHeader("OVERLAY & TELEMETRY PROFILER");
 
         if (ImGui::BeginTable("OsdTable", 2, ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 118.0f);
+            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, labelColW);
             ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
 
             ImGui::TableNextRow();
@@ -822,11 +882,11 @@ void RenderMainWindow() {
         }
 
         if (ImGui::CollapsingHeader("Frame-Time & Latency Breakdown")) {
-            ImGui::BeginChild("ProfilerBox", ImVec2(0, 128), true, ImGuiWindowFlags_NoScrollbar);
+            ImGui::BeginChild("ProfilerBox", ImVec2(0, std::round(128.0f * uiScale)), true, ImGuiWindowFlags_NoScrollbar);
             {
                 if (ImGui::BeginTable("ProfilerMetrics", 2, ImGuiTableFlags_SizingStretchProp)) {
                     ImGui::TableSetupColumn("Metric", ImGuiTableColumnFlags_WidthStretch);
-                    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 210.0f);
+                    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, std::round(210.0f * uiScale));
 
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
@@ -849,7 +909,7 @@ void RenderMainWindow() {
                 std::snprintf(overlayLabel, sizeof(overlayLabel), "Frame Time: %.2f ms (%.1f FPS)",
                               m.presentedFrameTimeMs, m.presentedFps);
                 ImGui::PlotLines("##FrameTimePlot", hist.data(), static_cast<int>(hist.size()),
-                                 static_cast<int>(histOffset), overlayLabel, 0.0f, 33.3f, ImVec2(-1, 52));
+                                 static_cast<int>(histOffset), overlayLabel, 0.0f, 33.3f, ImVec2(-1, std::round(52.0f * uiScale)));
             }
             ImGui::EndChild();
         }
@@ -859,7 +919,7 @@ void RenderMainWindow() {
         ImGui::Spacing();
 
         // 5. Footer Actions
-        if (ImGui::Button("Save to MHW-FSR.ini", ImVec2(175, 30))) {
+        if (ImGui::Button("Save to MHW-FSR.ini", ImVec2(std::round(175.0f * uiScale), std::round(30.0f * uiScale)))) {
             SaveConfig(g_config);
             g_saveFeedback = "Saved to MHW-FSR.ini!";
             g_saveFeedbackTime = std::chrono::steady_clock::now();
@@ -869,7 +929,7 @@ void RenderMainWindow() {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.18f, 0.22f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.26f, 0.26f, 0.31f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.32f, 0.32f, 0.38f, 1.0f));
-        if (ImGui::Button("Close [F10]", ImVec2(115, 30))) {
+        if (ImGui::Button("Close [F10]", ImVec2(std::round(115.0f * uiScale), std::round(30.0f * uiScale)))) {
             g_showMenu = false;
         }
         ImGui::PopStyleColor(3);

@@ -5,7 +5,9 @@
 #include <filesystem>
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
+#include <tuple>
 
 #include <ffx_api.hpp>
 #include <ffx_upscale.hpp>
@@ -68,7 +70,7 @@ bool DiscoverFsr4Singletons(HMODULE hFfx) {
                     g_origCanCreate[i] = vtbl[2];
                 }
                 g_singletonsDiscovered = true;
-                LOGI("Discovered 4 internal FSR 4.1.2 neural models in amdxcffx64.dll (FP8, FSR4-i8, FSR4-i8-2, FSR4L-i8)");
+                LOGI("Discovered 4 internal FSR 4 neural models in amdxcffx64.dll (FP8, FSR4-i8, FSR4-i8-2, FSR4L-i8)");
                 return true;
             }
         }
@@ -187,20 +189,60 @@ void EnsureLoaded() {
     }
 }
 
-// Extracts the major semantic version digit from a provider name (e.g. "4.1.2 *" -> 4, "FSR 3.1.5" -> 3, "2.3.4" -> 2).
-int GetMajorVersion(std::string_view name) {
-    for (size_t i = 0; i < name.size(); ++i) {
-        unsigned char c = static_cast<unsigned char>(name[i]);
-        if (std::isdigit(c)) {
-            int val = 0;
-            while (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i]))) {
-                val = val * 10 + (name[i] - '0');
-                ++i;
-            }
-            return val;
+// Extracts (major, minor, patch) from a provider name (e.g. "4.1.2 *" -> {4, 1, 2}, "FSR 3.1.5" -> {3, 1, 5}).
+std::tuple<int, int, int> ParseSemVer(std::string_view name) {
+    int parts[3] = {0, 0, 0};
+    size_t i = 0;
+    while (i < name.size() && !std::isdigit(static_cast<unsigned char>(name[i]))) {
+        ++i;
+    }
+    for (int p = 0; p < 3 && i < name.size(); ++p) {
+        if (!std::isdigit(static_cast<unsigned char>(name[i]))) break;
+        int val = 0;
+        while (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i]))) {
+            val = val * 10 + (name[i] - '0');
+            ++i;
+        }
+        parts[p] = val;
+        if (i < name.size() && name[i] == '.') {
+            ++i;
+        } else {
+            break;
         }
     }
-    return 0;
+    return {parts[0], parts[1], parts[2]};
+}
+
+int GetMajorVersion(std::string_view name) {
+    return std::get<0>(ParseSemVer(name));
+}
+
+const FsrVersionInfo* FindBestFsr4Driver(const std::vector<FsrVersionInfo>& versions) {
+    const FsrVersionInfo* best = nullptr;
+    std::tuple<int, int, int> bestVer{0, 0, 0};
+    for (const auto& v : versions) {
+        if (!IsDriverProvider(v)) continue;
+        auto ver = ParseSemVer(v.name);
+        if (std::get<0>(ver) == 4 && (!best || ver > bestVer)) {
+            best = &v;
+            bestVer = ver;
+        }
+    }
+    return best;
+}
+
+bool IsReadablePtr(const void* ptr, size_t size) {
+    uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+    if (addr < 0x10000ULL || addr > 0x00007FFFFFFFFFFFULL - size) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) return false;
+    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    if ((mbi.Protect & kReadMask) == 0) return false;
+    uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return addr + size <= regionEnd;
 }
 }  // namespace
 
@@ -288,15 +330,21 @@ bool HasFsr4Support(ID3D12Device* device) {
     return false;
 }
 
-bool HasFsr412DriverSupport(ID3D12Device* device) {
+bool IsDriverProvider(const FsrVersionInfo& v) {
+    return (v.id & 0x80000000ULL) != 0 || v.name.find('*') != std::string::npos;
+}
+
+bool HasFsr4DriverSupport(ID3D12Device* device) {
     if (!device) return false;
     auto versions = QueryVersions(device);
-    for (const auto& v : versions) {
-        if (v.name.find("4.1.2") != std::string::npos || v.name.find('*') != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
+    return FindBestFsr4Driver(versions) != nullptr;
+}
+
+std::string GetFsr4DriverVersionName(ID3D12Device* device) {
+    if (!device) return {};
+    auto versions = QueryVersions(device);
+    const FsrVersionInfo* best = FindBestFsr4Driver(versions);
+    return best ? FormatVersionName(best->name) : std::string{};
 }
 
 void ApplyFsr4ModelOverride(Fsr4Model model) {
@@ -341,8 +389,7 @@ std::string DescribeActiveFsr4Model(const void* ffxContext) {
     static constexpr const char* kModelNames[4] = {"FP8", "INT8", "RDNA2", "Lite"};
     auto* const* words = reinterpret_cast<void* const*>(ffxContext);
     for (int i = 0; i < 6; ++i) {
-        uintptr_t ptr = reinterpret_cast<uintptr_t>(words[i]);
-        if (ptr > 0x10000 && !IsBadReadPtr(words[i], 24)) {
+        if (IsReadablePtr(words[i], 24)) {
             auto* const* sub = reinterpret_cast<void* const*>(words[i]);
             for (int k = 0; k < 4; ++k) {
                 if (g_fsr4Singletons[k] && sub[1] == g_fsr4Singletons[k]) {
@@ -385,37 +432,35 @@ uint64_t ResolveVersionId(ID3D12Device* device, const std::string& versionStr) {
     std::string s = versionStr.empty() ? "auto" : versionStr;
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
-    // FSR 4.1.2 (driver) supersedes the SDK FSR 4.1.1: when it is available, migrate saved
-    // "4.1.1" / generic "FSR 4" selections to it so the 4.1.1 provider is only a fallback.
-    bool has412 = false;
-    for (const auto& v : versions) {
-        if (v.name.find("4.1.2") != std::string::npos) { has412 = true; break; }
-    }
-    if (has412 && (s.find("4.1.1") != std::string::npos || normalize(s) == "fsr4" || normalize(s) == "4")) {
-        s = "4.1.2";
-    }
+    const FsrVersionInfo* bestDriver4 = FindBestFsr4Driver(versions);
 
     if (s == "auto" || s == "default") {
-        // 0. Prefer the driver FSR 4.1.2 provider explicitly
+        // 0. Prefer the highest AMD driver FSR 4.x provider explicitly
+        if (bestDriver4) {
+            LogOverride(FormatVersionName(bestDriver4->name) + " (Auto-detected)", bestDriver4->id);
+            return bestDriver4->id;
+        }
+        // 1. Otherwise prefer highest-semver FSR 4.x if supported
+        const FsrVersionInfo* bestFsr4 = nullptr;
         for (const auto& v : versions) {
-            if (v.name.find("4.1.2") != std::string::npos) {
-                LogOverride(FormatVersionName(v.name) + " (Auto-detected)", v.id);
-                return v.id;
+            if (GetMajorVersion(v.name) == 4 && (!bestFsr4 || ParseSemVer(v.name) > ParseSemVer(bestFsr4->name))) {
+                bestFsr4 = &v;
             }
         }
-        // 1. Prefer highest FSR 4.x (major version == 4, e.g. 4.1.2 driver or 4.1.1 SDK) if supported
+        if (bestFsr4) {
+            LogOverride(FormatVersionName(bestFsr4->name) + " (Auto-detected)", bestFsr4->id);
+            return bestFsr4->id;
+        }
+        // 2. Otherwise pick highest-semver FSR 3.x so we never fall into 2.3.4
+        const FsrVersionInfo* bestFsr3 = nullptr;
         for (const auto& v : versions) {
-            if (GetMajorVersion(v.name) == 4) {
-                LogOverride(FormatVersionName(v.name) + " (Auto-detected)", v.id);
-                return v.id;
+            if (GetMajorVersion(v.name) == 3 && (!bestFsr3 || ParseSemVer(v.name) > ParseSemVer(bestFsr3->name))) {
+                bestFsr3 = &v;
             }
         }
-        // 2. Otherwise explicitly pick FSR 3.x (major version == 3, e.g. 3.1.5) so we never fall into 2.3.4
-        for (const auto& v : versions) {
-            if (GetMajorVersion(v.name) == 3) {
-                LogOverride(FormatVersionName(v.name) + " (Auto-detected)", v.id);
-                return v.id;
-            }
+        if (bestFsr3) {
+            LogOverride(FormatVersionName(bestFsr3->name) + " (Auto-detected)", bestFsr3->id);
+            return bestFsr3->id;
         }
         return versions[0].id;
     }
@@ -429,6 +474,17 @@ uint64_t ResolveVersionId(ID3D12Device* device, const std::string& versionStr) {
     }
 
     std::string sNorm = normalize(s);
+
+    // Driver FSR 4.x supersedes older/SDK FSR 4.x selections: migrate generic "FSR 4" or older 4.x.y to it.
+    if (bestDriver4) {
+        auto requestedSemVer = ParseSemVer(s);
+        if (sNorm == "fsr4" || sNorm == "4" ||
+            (std::get<0>(requestedSemVer) == 4 && requestedSemVer < ParseSemVer(bestDriver4->name))) {
+            std::string formatted = FormatVersionName(bestDriver4->name);
+            LogOverride(formatted, bestDriver4->id);
+            return bestDriver4->id;
+        }
+    }
 
     // 1. First check exact / substring match against formatted and raw names
     // (allows distinguishing "4.1.2" vs "4.1.1" when both FSR 4 providers are available).

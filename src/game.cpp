@@ -22,8 +22,9 @@ namespace {
 // Offsets inside game objects (MHW:I 15.2x, DX11 and DX12 builds share them).
 constexpr ptrdiff_t kRendererDevice = 0x78;
 constexpr ptrdiff_t kRendererDlssOn = 0xa5;
-constexpr ptrdiff_t kRendererDlssBits = 0xb4;     // 1 = DLSS, 2 = DLISP
 constexpr ptrdiff_t kRendererDlispOn = 0xa6;
+constexpr ptrdiff_t kRendererDlssMode = 0xa8;     // 0 = Off, 1 = CAS, 2 = DLSS
+constexpr ptrdiff_t kRendererDlssBits = 0xb4;     // 1 = DLSS, 2 = DLISP
 constexpr ptrdiff_t kRendererScaleApplied = 0x204;
 constexpr ptrdiff_t kRendererRenderFrame = 0x1f208;
 constexpr ptrdiff_t kRendererFrame = 0x1f210;
@@ -993,15 +994,26 @@ bool SceneResolveActive() {
 
 bool DlssOptionOn() {
     uint8_t* renderer = g_renderer ? *g_renderer : nullptr;
-    return renderer && mem::SafeRead<uint8_t>(renderer + kRendererDlssOn).value_or(0) != 0;
+    if (!renderer) return false;
+    auto on = mem::SafeRead<uint8_t>(renderer + kRendererDlssOn).value_or(0);
+    auto mode = mem::SafeRead<uint32_t>(renderer + kRendererDlssMode).value_or(0);
+    return on != 0 && mode == 2;
 }
 
 bool DlssEnabledInGame() {
     uint8_t* renderer = g_renderer ? *g_renderer : nullptr;
     if (!renderer) return false;
     auto on = mem::SafeRead<uint8_t>(renderer + kRendererDlssOn).value_or(0);
+    auto mode = mem::SafeRead<uint32_t>(renderer + kRendererDlssMode).value_or(0);
     auto bits = mem::SafeRead<uint32_t>(renderer + kRendererDlssBits).value_or(0);
-    return on && (bits & 1);
+    bool active = (on != 0) && (mode == 2) && ((bits & 1) != 0);
+    static std::atomic<int> s_lastState{-1};
+    int cur = active ? 1 : 0;
+    if (s_lastState.exchange(cur) != cur) {
+        LOGI("game: DLSS/FSR active state -> {} (on={}, mode={}, bits={:#x})",
+             active ? "ON" : "OFF", on, mode, bits);
+    }
+    return active;
 }
 
 void NoteDlssEvaluated() {
